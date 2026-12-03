@@ -29,7 +29,7 @@ See the *Random Nerd Tutorial* above for installation instructions
  - [arduino-littlefs-upload](https://github.com/earlephilhower/arduino-littlefs-upload)
  
 ## The Van Lidar Program
-During `setup()`, the firmware mounts LittleFS for web pages and static assets. It uses saved access point settings when present; otherwise, it uses the SSID `VanLidar_nnnn` (the last four hexadecimal digits of the device's factory MAC address), password `12345678`, and IP address `192.168.4.1`.
+During `setup()`, the firmware mounts LittleFS for web pages and static assets. It uses saved access point settings when present; otherwise, the AP Name is `VanLidar`, password is `12345678`, and IP address is `192.168.4.1`. The SSID is the AP Name plus `_nnnn`, the last four hexadecimal digits of the device's factory MAC address. Setup and firmware-update authentication use the AP Name and password.
 
 At this point in the setup process, there is a 3-second pause to allow the `Boot` button on the ESP board to be pressed.  If pressed, this will erase the saved preferences in EEPROM.  Useful if you have customized the AP information and subsequently forgotten it.
 

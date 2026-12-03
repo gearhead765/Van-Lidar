@@ -59,14 +59,14 @@ The rangefinder distances can be viewed using any browser that supports Javascri
 
 ### 3. AP Configuration
 1. To connect the *Van Lidar* app to your local network, or to change the default access point address, name, and/or password, we need to connect to the configuration page.  Navigate your browser to `192.168.4.1/setup`.
-1. You will be asked for a login name and password.  These are the same as the AP name and password initially, and can be easily changed later.
+1. Sign in with the AP Name as the username (default `VanLidar`) and the AP password (default `12345678`).
 <br>![](Images/lidar_login.png)
 1. After pressing `Sign in`, your browser should now be displaying the app setup page with the `status` tab selected:
 <br>![](Images/lidar_status.png)
 1. On this page, you can change the Access Point name, IP address, and password.
 1. If you make changes to any of the AP settings, after hitting `Apply`, you will need to switch to the `Other` tab and select `Reboot` to enable the changes.
-1. The setup page authorization name and password **are the same** as the AP name and password.  If you change the AP name and/or password on this page, remember the values so you can log into the device configuration later.
-1. There will be an alert at the top of the page if you are using the default name and/or password.  For security reasons, it is best to change these to something uniquely yours.
+1. Setup and firmware updates use the AP Name and AP password as credentials. The broadcast Wi-Fi SSID is the AP Name followed by `_nnnn`; the AP Name can be at most 27 UTF-8 bytes. Remember the new credentials after changing them.
+1. There will be an alert at the top of the page if you are using the default password. For security reasons, change it to something uniquely yours.
 1. If you forget your AP name or password, you will no longer be able to log into the `setup` page to make changes.  If this happens, you can reset the App to the original defaults by holding down the 'Boot' button on the ESP32 board for 5 seconds while the device reboots.
 
 ### 4. Network Configuration

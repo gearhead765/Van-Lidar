@@ -530,7 +530,8 @@
         <form>
           <div class=form-group>
             <span class="grey-text font-weight-light"> AP Name</span>
-            <input type="text" id="txtssid" class="form-control" placeholder="SSID" value="">
+            <input type="text" id="txtssid" class="form-control" placeholder="AP Name" value="">
+            <small>The Wi-Fi SSID adds the MAC suffix to this name. Maximum 27 characters.</small>
           </div>
           <div class=form-group>
             <span class="grey-text font-weight-light">AP IP</span>
@@ -669,7 +670,7 @@
           <div style="margin-top: 20px;">
             <p class="small-red-left">Version:  <span id="txtver"></span></p>
             <a href="./update" class="btn btn-block update-link">Update Firmware / File System Upload</a>
-            <p class="small-red-note" style="margin-top: 8px;">Firmware Updates:  Username = AP SSID, Password = AP Password</p>
+            <p class="small-red-note" style="margin-top: 8px;">Firmware Updates:  Username = AP Name, Password = AP Password</p>
           </div>
         </div>
       </div>
@@ -812,6 +813,10 @@
             txtssid: getValue('txtssid'),
             txtpass: getValue('txtpass')
           };
+          if (new TextEncoder().encode(apData.txtssid).length > 27) {
+            showMessage("msg-ap", "AP Name must be at most 27 characters.", "error");
+            return;
+          }
           
           fetch("/applyBtnFunction", {
             method: 'POST',
