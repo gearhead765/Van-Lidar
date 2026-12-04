@@ -6,14 +6,14 @@
     ESP32 receiver app.
 
     The /setup page allows configuration of the Access Point, WiFi network,
-    sensor calibration, and firmware updates.  The default AP name is VanLidar_nnnn,
+    sensor calibration, and firmware updates.  The AP name is VanLidar_nnnn,
     where nnnn is the last four hex digits of the device's factory MAC address.
     Change the AP credentials using /setup, or recover the defaults by holding the ESP32
     BOOT button for 5 seconds during startup.
 
-    Connect this device and Van_Level to the same 2.4 GHz access point so ESP-NOW follows
+    Connect this device and VanLevel to the same 2.4 GHz access point so ESP-NOW follows
     the router's channel automatically. The Receiver MAC address must match the STA MAC
-    reported in the Van_Level app setup page. Setup remains available through the SoftAP.
+    reported in the VanLevel app setup page. Setup remains available through the SoftAP.
 
   Over The Air updates are handled by ElegantOTA
   https://github.com/ayushsharma82/ElegantOTA.
@@ -67,16 +67,18 @@ const char* VERSION = "1.0.0c";
 #define HIDE_PASSWORDS
 
 // SoftAP and STA configuration
-constexpr char DEFAULT_AP_NAME[] = "VanLidar";
-constexpr char DEFAULT_AP_PASSWORD[] = "12345678";
+constexpr char APP_NAME[] = "VanLidar";
+constexpr char DEFAULT_ADMIN_NAME[] = "VanLidar";
+constexpr char DEFAULT_ADMIN_PASSWORD[] = "12345678";
 constexpr char DEFAULT_AP_IP[] = "192.168.4.1";
-String esid;
-String epass;
+String apSsid;              // Auto-generated: APP_NAME + "_" + last 4 MAC hex digits (never changes)
+String adminName;           // Admin name for web authentication
+String adminPass;           // Admin password for web auth (doubles as AP password)
 String password;
 String myIP;
 String localIP = "Not Connected";
-String wsid;
-String wpass;
+String wsid;                // Saved WiFi STA SSID
+String wpass;               // Saved WiFi STA password
 String wifiStatusText = "Starting up";
 const unsigned long staRetryInterval = 10000;
 unsigned long lastStaRetryAttempt = 0;
@@ -420,8 +422,8 @@ bool getParamStr(AsyncWebServerRequest *request, const char *name, bool post, St
   return true;
 }
 
-// Setup and configuration endpoints use the AP credentials
-#define REQUIRE_AUTH(req) if (!(req)->authenticate(esid.c_str(), epass.c_str())) return (req)->requestAuthentication()
+// Setup and configuration endpoints use the Admin credentials
+#define REQUIRE_AUTH(req) if (!(req)->authenticate(adminName.c_str(), adminPass.c_str())) return (req)->requestAuthentication()
 
 void completeEspNowSend(bool success) {
   portENTER_CRITICAL(&readingsMutex);
@@ -582,11 +584,13 @@ void setup() {
     DBG_PRINTLN("No receiver MAC configured yet");
   }
 
-  // Use saved AP settings when present
-  esid = preferences.getString("AP_SSID", DEFAULT_AP_NAME);
-  epass = preferences.getString("AP_PASS", DEFAULT_AP_PASSWORD);
-  String eap = preferences.getString("AP_IP", DEFAULT_AP_IP);
-  if (esid.isEmpty()) esid = DEFAULT_AP_NAME;
+  // Retrieve admin credentials (for web authentication and AP password)
+  adminName = preferences.getString("ADMIN_NAME", DEFAULT_ADMIN_NAME);
+  adminPass = preferences.getString("ADMIN_PASS", DEFAULT_ADMIN_PASSWORD);
+  String apIp = preferences.getString("AP_IP", DEFAULT_AP_IP);
+  if (adminName.isEmpty()) adminName = DEFAULT_ADMIN_NAME;
+  
+  // Generate fixed SoftAP SSID based on APP_NAME and MAC address
   uint8_t mac[6];
   if (esp_efuse_mac_get_default(mac) != ESP_OK) {
     Serial.println("Failed to read factory MAC for SoftAP SSID: Halting");
@@ -595,7 +599,7 @@ void setup() {
   char macSuffix[sizeof("_0000")];
   snprintf(macSuffix, sizeof(macSuffix), "_%02X%02X",
            static_cast<unsigned>(mac[4]), static_cast<unsigned>(mac[5]));
-  String apSsid = esid + macSuffix;
+  apSsid = String(APP_NAME) + macSuffix;
 
   DBG_PRINT("Access point SSID: ");
   DBG_PRINTLN(apSsid);
@@ -603,10 +607,10 @@ void setup() {
   #ifdef HIDE_PASSWORDS
     DBG_PRINTLN( "*Hidden*");
   #else
-    DBG_PRINTLN(epass);
+    DBG_PRINTLN(adminPass);
   #endif
   DBG_PRINT("Access point ADDRESS: ");
-  DBG_PRINTLN(eap);
+  DBG_PRINTLN(apIp);
 
   // start our SoftAP with one allowed connection
   WiFi.onEvent(WiFiEvent);
@@ -621,7 +625,7 @@ void setup() {
     Serial.println("Wi-Fi bandwidth set to 20 MHz on AP and STA");
   }
   WiFi.softAPsetHostname(apSsid.c_str());
-  if (!WiFi.softAP(apSsid.c_str(), epass.c_str(), 1, 0, 1))
+  if (!WiFi.softAP(apSsid.c_str(), adminPass.c_str(), 1, 0, 1))
   {
     Serial.println("SoftAP creation failed: Halting");
     while (1);
@@ -629,7 +633,7 @@ void setup() {
   delay(100);
 
   IPAddress apIP;
-  apIP.fromString(eap);
+  apIP.fromString(apIp);
   IPAddress NMask(255, 255, 255, 0);
   WiFi.softAPConfig(apIP, apIP, NMask);
   myIP = WiFi.softAPIP().toString();
@@ -703,10 +707,10 @@ void setup() {
   server.on("/setupData", WebRequestMethod::HTTP_GET, [](AsyncWebServerRequest * request) {
     REQUIRE_AUTH(request);
     JSONVar data;
-    data["default_pass"] = (epass == DEFAULT_AP_PASSWORD);
+    data["default_pass"] = (adminPass == DEFAULT_ADMIN_PASSWORD);
     data["ver"] = String(VERSION);
     data["myIP"] = myIP;
-    data["apname"] = esid;
+    data["admin_name"] = adminName;
     data["distance_offset"] = String(distanceOffset, 6);
     data["units"] = DISTANCE_UNIT_NAMES[distanceUnits];
     data["receiver_mac"] = receiverMacStr;
@@ -793,34 +797,32 @@ void setup() {
 
   server.on("/applyBtnFunction", WebRequestMethod::HTTP_POST, [](AsyncWebServerRequest * request) {
     REQUIRE_AUTH(request);
-    DBG_PRINTLN( "Assigning AP");
-    String txtssid, txtpass, txtaplan;
-    if (!getParamStr(request, "txtssid", true, txtssid) || !getParamStr(request, "txtpass", true, txtpass)
+    DBG_PRINTLN("Assigning Admin credentials and AP configuration");
+    String adminNameStr, adminPassStr, txtaplan;
+    if (!getParamStr(request, "admin_name", true, adminNameStr) || !getParamStr(request, "admin_pass", true, adminPassStr)
       || !getParamStr(request, "txtaplan", true, txtaplan)) {
       request -> send(400, "text/plain", "missing parameter");
       return;
     }
-    if (txtssid.length() > 27) {
-      request -> send(400, "text/plain", "AP Name must be at most 27 characters.");
-      return;
-    }
-    if (txtssid.length() > 0) {
-      preferences.putString("AP_SSID", txtssid);
-      DBG_PRINT("Writing AP Name :: ");
-      DBG_PRINTLN(txtssid);
+    if (adminNameStr.length() > 0) {
+      preferences.putString("ADMIN_NAME", adminNameStr);
+      adminName = adminNameStr;
+      DBG_PRINT("Writing Admin Name :: ");
+      DBG_PRINTLN(adminNameStr);
     }
     // WPA2 passwords must be 8 or more characters. SoftAP will fail if fewer.
-    if (txtpass.length() > 7) {
-      preferences.putString("AP_PASS", txtpass);
-      DBG_PRINT("Writing AP PASSWORD :: ");
+    if (adminPassStr.length() > 7) {
+      preferences.putString("ADMIN_PASS", adminPassStr);
+      adminPass = adminPassStr;
+      DBG_PRINT("Writing Admin/AP Password :: ");
       #ifdef HIDE_PASSWORDS
-        DBG_PRINTLN( "*Hidden*");
+        DBG_PRINTLN("*Hidden*");
       #else
-        DBG_PRINTLN(txtpass);
+        DBG_PRINTLN(adminPassStr);
       #endif
     } else {
-      DBG_PRINT("New AP Password, \"");
-      DBG_PRINT(txtpass);
+      DBG_PRINT("New Admin/AP Password, \"");
+      DBG_PRINT(adminPassStr);
       DBG_PRINTLN("\", too short, not saved");
     }
     if (txtaplan.length() > 0) {
@@ -946,8 +948,8 @@ void setup() {
 
   server.begin(); // start the webserver for the Access Point and Station
   
-  // start the OTA service using our SoftAP credentials
-  ElegantOTA.begin(&server, esid.c_str(), epass.c_str());
+  // start the OTA service using our admin credentials
+  ElegantOTA.begin(&server, adminName.c_str(), adminPass.c_str());
 
   Serial.println("Startup complete");
 }

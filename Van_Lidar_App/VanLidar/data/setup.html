@@ -530,19 +530,18 @@
         <h4>Access Point Configuration</h4>
         <form>
           <div class=form-group>
-            <span class="grey-text font-weight-light"> AP Name</span>
-            <input type="text" id="txtssid" class="form-control" placeholder="AP Name" value="">
-            <small>The Wi-Fi SSID adds the MAC suffix to this name. Maximum 27 characters.</small>
-          </div>
-          <div class=form-group>
             <span class="grey-text font-weight-light">AP IP</span>
             <input type="text" id="txtaplan" class="form-control" placeholder="IP Address" value="">
           </div>
           <div class=form-group>
-            <span class="grey-text font-weight-light">AP Password &nbsp;&nbsp;</span>
+            <span class="grey-text font-weight-light">Admin Name</span>
+            <input type="text" id="admin_name" class="form-control" placeholder="Admin Name" value="">
+          </div>
+          <div class=form-group>
+            <span class="grey-text font-weight-light">Admin/AP Password &nbsp;&nbsp;</span>
             <input type="checkbox" onclick="Gateway_passFunction()" id="apPassCheckbox">      
             <label for="apPassCheckbox" class="inline-check-label"> Show Password</label>
-            <input type="password" id="txtpass" class="form-control" placeholder="Password">
+            <input type="password" id="admin_pass" class="form-control" placeholder="Password">
           </div>
           <div class=text-center>
             <button class="btn btn-block" type="button" id="apply_btn" title=Apply>Apply</button>
@@ -736,7 +735,7 @@
           
           setText('txtmyip', response.myIP);
           
-          setValue('txtssid', response.apname);
+          setValue('admin_name', response.admin_name);
           setValue('txtaplan', response.myIP);
           setValue('distanceOffset', response.distance_offset);
           setUnits(response.units);
@@ -814,13 +813,9 @@
         if (e.target.id === 'apply_btn') {
           const apData = {
             txtaplan: getValue('txtaplan'),
-            txtssid: getValue('txtssid'),
-            txtpass: getValue('txtpass')
+            admin_name: getValue('admin_name'),
+            admin_pass: getValue('admin_pass')
           };
-          if (new TextEncoder().encode(apData.txtssid).length > 27) {
-            showMessage("msg-ap", "AP Name must be at most 27 characters.", "error");
-            return;
-          }
           
           fetch("/applyBtnFunction", {
             method: 'POST',
@@ -1040,7 +1035,7 @@
     }
 
     function Gateway_passFunction() {
-      const x = document.getElementById("txtpass");
+      const x = document.getElementById("admin_pass");
       if (x) x.type = x.type === "password" ? "text" : "password";
     }
 

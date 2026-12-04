@@ -22,7 +22,8 @@
     body { margin: 0; background: var(--background); color: var(--text); font: 16px/1.5 Arial, Helvetica, sans-serif; }
     main { max-width: 760px; margin: 0 auto; padding: 32px 20px; }
     header { display: flex; align-items: center; gap: 12px; padding-bottom: 20px; border-bottom: 1px solid var(--border); }
-    header img { width: 28px; height: 28px; }
+    header img { width: 28px; height: 28px; flex-shrink: 0; }
+    header div { flex: 1; }
     h1 { margin: 0; font-size: 24px; }
     a { color: var(--link); text-underline-offset: 4px; }
     header a { margin-left: auto; }
@@ -56,7 +57,9 @@
   <main>
     <header>
       <img src="images/radio.png" alt="" width="28" height="28">
-      <h1>Van Lidar</h1>
+      <div>
+        <h1>Van Lidar <span style="font-size: 12px; font-weight: normal; color: var(--muted);">v<span id="version">--</span></span></h1>
+      </div>
     </header>
     <div class="clock">
       <span class="label">Current Time</span>
@@ -161,6 +164,16 @@
     updateClock();
     setInterval(updateClock, 1000);
     updateReadings();
+    
+    // Fetch and display version
+    fetch('/setupData', { cache: 'no-store' })
+      .then(response => response.ok ? response.json() : Promise.reject())
+      .then(data => {
+        if (data.ver) document.getElementById('version').textContent = data.ver;
+      })
+      .catch(() => {
+        document.getElementById('version').textContent = 'unknown';
+      });
   </script>
 </body>
 </html>
