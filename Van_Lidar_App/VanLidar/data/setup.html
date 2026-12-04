@@ -524,6 +524,7 @@
             <tr><td>Local IP</td><td id="localip"></td></tr>
             <tr><td>Wi-Fi State</td><td><span id="wifiStatus" class="wifi-status neutral">Unknown</span></td></tr>
             <tr><td>Wi-Fi Channel</td><td id="wifiChannel">Unknown</td></tr>
+            <tr><td>ESP32 Chip Temperature</td><td id="chipTemperature">Unavailable</td></tr>
           </tbody>
         </table>
         <h4>Access Point Configuration</h4>
@@ -753,13 +754,16 @@
       $('#wifi_mode').addEventListener('change', toggleStaticNetworkFields);
       toggleStaticNetworkFields();
       setInterval(() => {
-        fetch('/setupData')
+        fetch('/setupData', { cache: 'no-store' })
           .then(response => {
             if (!response.ok) throw new Error('WiFi status request failed');
             return response.json();
           })
           .then(updateWifiStatus)
-          .catch(err => console.error('Failed to load WiFi status:', err));
+          .catch(err => {
+            setText('chipTemperature', 'Unavailable');
+            console.error('Failed to load WiFi status:', err);
+          });
       }, 2000);
       
       // Poll ESP-NOW status every 500ms
@@ -938,6 +942,9 @@
       setText('localip', response.localIP);
       setText('wsid', response.wsid || 'Not configured');
       setText('wifiChannel', response.wifi_channel || 'Unknown');
+      const temp = response.chip_temperature_c;
+      setText('chipTemperature', Number.isFinite(temp)
+        ? `${temp.toFixed(1)} °C / ${(temp * 9 / 5 + 32).toFixed(1)} °F` : 'Unavailable');
       const state = response.wifi_state || 'Unknown';
       const badge = $('#wifiStatus');
       badge.textContent = state;

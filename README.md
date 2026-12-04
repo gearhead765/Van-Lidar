@@ -6,7 +6,7 @@ ESP32 Based app to read a Benewake TF02 Pro Lidar rangefinder and report the dis
 
 ## TF02 Pro Configuration
 
-- No sensor configuration should be necessary. We use each sensor's default binary UART mode: 115200 baud, 8N1.  
+- Use each sensor's default binary UART mode: 115200 baud, 8N1. At startup, Van Lidar checks each sensor and configures it for 10 Hz when needed. Connect both TX and RX wires; configuration or save failures are reported in the serial monitor. See [Software](SOFTWARE.md) for details.
 
 
 ## Product Images

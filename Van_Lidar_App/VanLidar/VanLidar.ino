@@ -48,7 +48,7 @@ const char* VERSION = "1.0.0b";
 #include <esp_wifi.h>
 #include <esp_timer.h>
 
-#define DEBUG_SERIAL 1
+#define DEBUG_SERIAL 0
 #if DEBUG_SERIAL
   #define DBG_PRINT(...) Serial.print(__VA_ARGS__)
   #define DBG_PRINTLN(...) Serial.println(__VA_ARGS__)
@@ -57,6 +57,10 @@ const char* VERSION = "1.0.0b";
   #define DBG_PRINT(...) do {} while (0)
   #define DBG_PRINTLN(...) do {} while (0)
   #define DBG_PRINTF(...) do {} while (0)
+#endif
+
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+#include <driver/temperature_sensor.h>
 #endif
 
 // Comment out to show plain text passwords in serial monitor
@@ -167,6 +171,32 @@ struct LidarSensorState {
 LidarSensorState lidarSensors[SENSOR_COUNT];
 uint8_t nextSensor = 0;
 
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+temperature_sensor_handle_t chipTemperatureSensor = nullptr;
+
+void initChipTemperature() {
+  temperature_sensor_config_t config = TEMPERATURE_SENSOR_CONFIG_DEFAULT(-10, 80);
+  esp_err_t result = temperature_sensor_install(&config, &chipTemperatureSensor);
+  if (result == ESP_OK) {
+    result = temperature_sensor_enable(chipTemperatureSensor);
+    if (result != ESP_OK) {
+      temperature_sensor_uninstall(chipTemperatureSensor);
+      chipTemperatureSensor = nullptr;
+    }
+  }
+  if (result != ESP_OK) Serial.printf("Chip temperature sensor initialization failed: %s\n", esp_err_to_name(result));
+}
+
+float readChipTemperature() {
+  float celsius = NAN;
+  if (chipTemperatureSensor && temperature_sensor_get_celsius(chipTemperatureSensor, &celsius) != ESP_OK) return NAN;
+  return celsius;
+}
+#else
+void initChipTemperature() {}
+float readChipTemperature() { return temperatureRead(); }
+#endif
+
 // Read the latest distance data from the serial interface
 // Process everyting in the serial buffer returning only the most recent reading
 //   Each measurement frame consists of 9 bytes:
@@ -181,6 +211,7 @@ uint8_t nextSensor = 0;
 //     • Byte 8 (Checksum): (Byte 0 + Byte 1 + ... + Byte 7) & 0x00FF.
 bool updateSensorData(HardwareSerial &serial, LidarSensorState &sensor) {
   bool received = false;
+  float newestDist = 0.0f;
 
   while (serial.available() > 0) {
     // grab the first full frame
@@ -193,32 +224,113 @@ bool updateSensorData(HardwareSerial &serial, LidarSensorState &sensor) {
     for (size_t index = 0; index < sizeof(sensor.frame) - 1; ++index) {
       checksum = (uint8_t)(checksum + sensor.frame[index]);
     }
-    // if valid frame save the data
+
     if (sensor.frame[0] == HEADER_BYTE && sensor.frame[1] == HEADER_BYTE && checksum == sensor.frame[8]) {
       uint16_t distance = sensor.frame[2] | (sensor.frame[3] << 8);
       uint16_t strength = sensor.frame[4] | (sensor.frame[5] << 8);
       sensor.latestDistance = distance == LIDAR_CLEAR_CM ? distance * 10.0f
-        : strength < 60 || strength == 65535 || distance > LIDAR_CLEAR_CM
+        : (strength < 60 || strength == 65535 || distance > LIDAR_CLEAR_CM)
           ? -1.0f : distance * 10.0f;
       sensor.lastReceivedAt = millis();
+
       if (sensor.latestDistance >= 0) {
         float offset = distance == LIDAR_CLEAR_CM ? 0.0f : distanceOffset;
-        portENTER_CRITICAL(&readingsMutex);
-        sensor.lastSuccessfulReading.distance = roundf((sensor.latestDistance
+        newestDist = roundf((sensor.latestDistance
             / MILLIMETERS_PER_UNIT[distanceUnits] + offset) * 10.0f) / 10.0f;
-        sensor.lastSuccessfulReading.units = distanceUnits;
-        sensor.lastSuccessfulReading.receivedAt = esp_timer_get_time();
-        sensor.lastSuccessfulReading.received = true;
-        portEXIT_CRITICAL(&readingsMutex);
+        received = true;
       }
-      received = true;
       sensor.frameLength = 0;
     } else {
       memmove(sensor.frame, sensor.frame + 1, sizeof(sensor.frame) - 1);
       sensor.frameLength = sizeof(sensor.frame) - 1;
     }
   }
+
+  // Only enter critical section ONCE per call, with all float math already done
+  if (received) {
+    int64_t now = esp_timer_get_time();
+    portENTER_CRITICAL(&readingsMutex);
+    sensor.lastSuccessfulReading.distance = newestDist;
+    sensor.lastSuccessfulReading.units = distanceUnits;
+    sensor.lastSuccessfulReading.receivedAt = now;
+    sensor.lastSuccessfulReading.received = true;
+    portEXIT_CRITICAL(&readingsMutex);
+  }
   return received;
+}
+
+bool waitForSensorResponse(HardwareSerial &serial, const uint8_t *response, size_t length) {
+  uint8_t window[6] = {};
+  size_t received = 0;
+  unsigned long start = millis();
+  while (millis() - start < 500) {
+    while (serial.available() > 0) {
+      uint8_t nextByte = (uint8_t)serial.read();
+      if (received < length) {
+        window[received++] = nextByte;
+      } else {
+        memmove(window, window + 1, length - 1);
+        window[length - 1] = nextByte;
+      }
+      if (received == length && memcmp(window, response, length) == 0) return true;
+    }
+    delay(1);
+  }
+  return false;
+}
+
+bool ensureTF02At10Hz(HardwareSerial &serial, const char *sensorName) {
+  const uint8_t rateCommand[] = {0x5A, 0x06, 0x03, 0x0A, 0x00, 0x6D};
+  const uint8_t saveCommand[] = {0x5A, 0x04, 0x11, 0x6F};
+  const uint8_t saveResponse[] = {0x5A, 0x05, 0x11, 0x00, 0x70};
+
+  while (serial.available() > 0) serial.read();
+  LidarSensorState sample;
+  unsigned long start = millis();
+  unsigned long previousFrame = 0;
+  bool havePreviousFrame = false;
+  uint8_t matchingIntervals = 0;
+  while (millis() - start < 700) {
+    if (updateSensorData(serial, sample)) {
+      unsigned long frameTime = sample.lastReceivedAt;
+      unsigned long interval = frameTime - previousFrame;
+      if (havePreviousFrame && interval >= 80 && interval <= 120) {
+        if (++matchingIntervals >= 4) {
+          Serial.printf("[%s] Already outputting at approximately 10 Hz; no flash write.\n", sensorName);
+          return true;
+        }
+      } else {
+        matchingIntervals = 0;
+      }
+      previousFrame = frameTime;
+      havePreviousFrame = true;
+    }
+    delay(1);
+  }
+
+  Serial.printf("[%s] Setting output rate to 10 Hz.\n", sensorName);
+  while (serial.available() > 0) serial.read();
+  if (serial.write(rateCommand, sizeof(rateCommand)) != sizeof(rateCommand)) {
+    Serial.printf("[%s] Warning: Could not send the 10 Hz command.\n", sensorName);
+    return false;
+  }
+  serial.flush();
+  if (!waitForSensorResponse(serial, rateCommand, sizeof(rateCommand))) {
+    Serial.printf("[%s] Warning: No 10 Hz command confirmation; settings were not saved.\n", sensorName);
+    return false;
+  }
+
+  if (serial.write(saveCommand, sizeof(saveCommand)) != sizeof(saveCommand)) {
+    Serial.printf("[%s] Warning: Could not send the save command.\n", sensorName);
+    return false;
+  }
+  serial.flush();
+  if (!waitForSensorResponse(serial, saveResponse, sizeof(saveResponse))) {
+    Serial.printf("[%s] Warning: Sensor did not confirm saving its settings.\n", sensorName);
+    return false;
+  }
+  Serial.printf("[%s] Set to 10 Hz and saved sensor settings.\n", sensorName);
+  return true;
 }
 
 // Construct an ESP-NOW message containing the latest distance reading for the given sensor
@@ -414,6 +526,7 @@ void WiFiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
 //####################################  BEGIN SETUP  ##################################
 void setup() {
   Serial.begin(115200);  // USB CDC for debugging and logging
+  initChipTemperature();
   
   Serial1.begin(115200, SERIAL_8N1, RX1_PIN, TX1_PIN);
   Serial2.begin(115200, SERIAL_8N1, RX2_PIN, TX2_PIN);  
@@ -450,6 +563,9 @@ void setup() {
   distanceOffset = preferences.getFloat("distanceOffset", distanceOffset);
   distanceUnits = preferences.getUChar("distanceUnits", UNITS_M);
   if (distanceUnits != UNITS_M && distanceUnits != UNITS_FT) distanceUnits = UNITS_M;
+
+  ensureTF02At10Hz(Serial1, "Sensor 2");
+  ensureTF02At10Hz(Serial2, "Sensor 3");
   
   DBG_PRINT("Retrieved Distance Offset: ");
   DBG_PRINT(distanceOffset);
@@ -493,6 +609,7 @@ void setup() {
   // start our SoftAP with one allowed connection
   WiFi.onEvent(WiFiEvent);
   WiFi.mode(WIFI_AP_STA);
+  esp_wifi_set_ps(WIFI_PS_NONE);
   esp_err_t apBandwidthResult = esp_wifi_set_bandwidth(WIFI_IF_AP, WIFI_BW20);
   esp_err_t staBandwidthResult = esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW20);
   if (apBandwidthResult != ESP_OK || staBandwidthResult != ESP_OK) {
@@ -592,6 +709,9 @@ void setup() {
     data["units"] = DISTANCE_UNIT_NAMES[distanceUnits];
     data["receiver_mac"] = receiverMacStr;
     data["wifi_channel"] = WiFi.channel();
+    float chipTemperature = readChipTemperature();
+    if (isfinite(chipTemperature)) data["chip_temperature_c"] = (double)chipTemperature;
+    else data["chip_temperature_c"] = nullptr;
     data["wifi_state"] = wifiStatusText;
     data["localIP"] = localIP;
     data["wsid"] = wsid;
