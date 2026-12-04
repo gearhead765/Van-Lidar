@@ -34,7 +34,7 @@
       "C:\Users\<username>\AppData\Local\Temp\".
 
 *******************************************************************************************/
-const char* VERSION = "1.0.0b";
+const char* VERSION = "1.0.0c";
 
 #include <Arduino.h>
 #include <WiFi.h>
@@ -93,7 +93,7 @@ float distanceOffset = 0.0f;  // offset in the selected units to account for sen
 unsigned long bootStart = 0;  // if non-zero, will restart when bootStart + bootDelay = now
 const unsigned long bootDelay = 5000;
 unsigned long lastPushTime = 0;      // sensor data ESP-Now push
-const unsigned long ESPDelay = 100;
+const unsigned long ESPDelay = 100;  // 100ms across 2 sensors = 50ms interval = 10Hz per sensor
 
 // Webserver pieces
 AsyncWebServer server(80);
@@ -158,6 +158,9 @@ struct EspNowSendState {
 
 EspNowSendState sendStates[SENSOR_COUNT];
 int8_t pendingSendSensor = -1;
+unsigned long sendPendingSince = 0;
+volatile uint8_t espNowFails = 0;
+volatile bool hasEverSucceeded = false;
 
 // Latest sensor reading for each Lidar sensor
 struct LidarSensorState {
@@ -279,8 +282,9 @@ bool waitForSensorResponse(HardwareSerial &serial, const uint8_t *response, size
   return false;
 }
 
-bool ensureTF02At10Hz(HardwareSerial &serial, const char *sensorName) {
-  const uint8_t rateCommand[] = {0x5A, 0x06, 0x03, 0x0A, 0x00, 0x6D};
+bool ensureTF02At20Hz(HardwareSerial &serial, const char *sensorName) {
+  // Set frame rate to 20Hz (0x0014): Checksum = (0x5A + 0x06 + 0x03 + 0x14 + 0x00) & 0xFF = 0x77
+  const uint8_t rateCommand[] = {0x5A, 0x06, 0x03, 0x14, 0x00, 0x77};
   const uint8_t saveCommand[] = {0x5A, 0x04, 0x11, 0x6F};
   const uint8_t saveResponse[] = {0x5A, 0x05, 0x11, 0x00, 0x70};
 
@@ -290,13 +294,13 @@ bool ensureTF02At10Hz(HardwareSerial &serial, const char *sensorName) {
   unsigned long previousFrame = 0;
   bool havePreviousFrame = false;
   uint8_t matchingIntervals = 0;
-  while (millis() - start < 700) {
+  while (millis() - start < 450) {
     if (updateSensorData(serial, sample)) {
       unsigned long frameTime = sample.lastReceivedAt;
       unsigned long interval = frameTime - previousFrame;
-      if (havePreviousFrame && interval >= 80 && interval <= 120) {
+      if (havePreviousFrame && interval >= 40 && interval <= 60) {
         if (++matchingIntervals >= 4) {
-          Serial.printf("[%s] Already outputting at approximately 10 Hz; no flash write.\n", sensorName);
+          Serial.printf("[%s] Already outputting at approximately 20 Hz; no flash write.\n", sensorName);
           return true;
         }
       } else {
@@ -308,15 +312,15 @@ bool ensureTF02At10Hz(HardwareSerial &serial, const char *sensorName) {
     delay(1);
   }
 
-  Serial.printf("[%s] Setting output rate to 10 Hz.\n", sensorName);
+  Serial.printf("[%s] Setting output rate to 20 Hz.\n", sensorName);
   while (serial.available() > 0) serial.read();
   if (serial.write(rateCommand, sizeof(rateCommand)) != sizeof(rateCommand)) {
-    Serial.printf("[%s] Warning: Could not send the 10 Hz command.\n", sensorName);
+    Serial.printf("[%s] Warning: Could not send the 20 Hz command.\n", sensorName);
     return false;
   }
   serial.flush();
   if (!waitForSensorResponse(serial, rateCommand, sizeof(rateCommand))) {
-    Serial.printf("[%s] Warning: No 10 Hz command confirmation; settings were not saved.\n", sensorName);
+    Serial.printf("[%s] Warning: No 20 Hz command confirmation; settings were not saved.\n", sensorName);
     return false;
   }
 
@@ -329,7 +333,7 @@ bool ensureTF02At10Hz(HardwareSerial &serial, const char *sensorName) {
     Serial.printf("[%s] Warning: Sensor did not confirm saving its settings.\n", sensorName);
     return false;
   }
-  Serial.printf("[%s] Set to 10 Hz and saved sensor settings.\n", sensorName);
+  Serial.printf("[%s] Set to 20 Hz and saved sensor settings.\n", sensorName);
   return true;
 }
 
@@ -431,6 +435,10 @@ void completeEspNowSend(bool success) {
   if (success) {
     send.succeeded = true;
     send.succeededAt = esp_timer_get_time();
+    espNowFails = 0;
+    hasEverSucceeded = true;
+  } else {
+    if (espNowFails < 255) espNowFails++;
   }
   pendingSendSensor = -1;
   lastSendSuccess = success;
@@ -438,15 +446,9 @@ void completeEspNowSend(bool success) {
   portEXIT_CRITICAL(&readingsMutex);
 }
 
-// ESP-NOW send status callback
+// ESP-NOW send status callback (keep free of Serial prints inside Core 0 Wi-Fi task)
 void onEspNowSend(const wifi_tx_info_t *info, esp_now_send_status_t status) {
-  bool success = status == ESP_NOW_SEND_SUCCESS;
-  completeEspNowSend(success);
-  if (success) {
-    DBG_PRINTLN("ESP-NOW: Send successful");
-  } else {
-    DBG_PRINTLN("ESP-NOW: Send failed");
-  }
+  completeEspNowSend(status == ESP_NOW_SEND_SUCCESS);
 }
 
 // Parse MAC address string (format: "AA:BB:CC:DD:EE:FF")
@@ -482,7 +484,7 @@ void initEspNow() {
     esp_now_peer_info_t peerInfo = {};
     memcpy(peerInfo.peer_addr, receiverMacAddress, 6);
     peerInfo.channel = 0;
-    peerInfo.ifidx = WIFI_IF_AP;
+    peerInfo.ifidx = WIFI_IF_STA;
     peerInfo.encrypt = false;
     
     if (esp_now_add_peer(&peerInfo) != ESP_OK) {
@@ -564,8 +566,8 @@ void setup() {
   distanceUnits = preferences.getUChar("distanceUnits", UNITS_M);
   if (distanceUnits != UNITS_M && distanceUnits != UNITS_FT) distanceUnits = UNITS_M;
 
-  ensureTF02At10Hz(Serial1, "Sensor 2");
-  ensureTF02At10Hz(Serial2, "Sensor 3");
+  ensureTF02At20Hz(Serial1, "Sensor 2");
+  ensureTF02At20Hz(Serial2, "Sensor 3");
   
   DBG_PRINT("Retrieved Distance Offset: ");
   DBG_PRINT(distanceOffset);
@@ -853,12 +855,14 @@ void setup() {
     receiverMacStr = newMacStr;
     memcpy(receiverMacAddress, tempMac, 6);
     preferences.putString("receiverMac", receiverMacStr);
+    hasEverSucceeded = false;
+    espNowFails = 0;
 
     // Add new peer
     esp_now_peer_info_t peerInfo = {};
     memcpy(peerInfo.peer_addr, receiverMacAddress, 6);
     peerInfo.channel = 0;
-    peerInfo.ifidx = WIFI_IF_AP;
+    peerInfo.ifidx = WIFI_IF_STA;
     peerInfo.encrypt = false;
 
     if (esp_now_add_peer(&peerInfo) != ESP_OK) {
@@ -970,7 +974,24 @@ void loop() {
   
   portENTER_CRITICAL(&readingsMutex);
   bool pending = pendingSendSensor >= 0;
+  unsigned long pendingSince = sendPendingSince;
   portEXIT_CRITICAL(&readingsMutex);
+
+  // Clear stuck pending flag if Wi-Fi driver dropped a TX callback (> 500ms)
+  if (pending && (millis() - pendingSince > 500)) {
+    completeEspNowSend(false);
+    pending = false;
+  }
+
+  // Boot-loop-proof ESP-NOW watchdog
+  if (receiverMacStr.length() > 0 && hasValidSavedWifiCredentials()
+      && hasEverSucceeded && espNowFails >= 10
+      && millis() > 120000 && !apConnected) {
+    Serial.println("ESP-NOW radio stalled after 10 consecutive failures; restarting...");
+    delay(100);
+    ESP.restart();
+  }
+
   if (!pending && (millis() - lastPushTime) >= ESPDelay / SENSOR_COUNT) {
     lastPushTime = millis();
     
@@ -979,6 +1000,7 @@ void loop() {
       
       portENTER_CRITICAL(&readingsMutex);
       pendingSendSensor = nextSensor;
+      sendPendingSince = millis();
       portEXIT_CRITICAL(&readingsMutex);
       esp_err_t result = esp_now_send(receiverMacAddress, (uint8_t *)&msg, sizeof(msg));
       if (result != ESP_OK) {
