@@ -966,7 +966,7 @@
         let networks;
         for (let attempt = 0; attempt < 20; ++attempt) {
           const response = await fetch('/scanWifi');
-          if (!response.ok) throw new Error('WiFi scan failed');
+          if (!response.ok) throw new Error(await response.text() || 'WiFi scan request failed.');
           const result = await response.json();
           if (Array.isArray(result)) {
             networks = result;
@@ -975,7 +975,7 @@
           if (!result.scanning) throw new Error('Unexpected scan response');
           await new Promise(resolve => setTimeout(resolve, 1500));
         }
-        if (!networks) throw new Error('WiFi scan timed out');
+        if (!networks) throw new Error('WiFi scan timed out.');
         const select = $('#drpWLAN');
         const saved = select.value;
         select.replaceChildren();
@@ -985,7 +985,7 @@
         if (saved) select.value = saved;
         showMessage('msg-network', ssids.length ? 'WiFi scan complete.' : 'No WiFi networks found.', 'info');
       } catch (error) {
-        showMessage('msg-network', 'Could not scan for WiFi networks. Please try again.', 'error');
+        showMessage('msg-network', 'Could not scan for WiFi networks. ' + error.message, 'error');
       } finally {
         button.disabled = false;
       }

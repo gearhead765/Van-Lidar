@@ -47,6 +47,7 @@ const char* VERSION = "1.0.0c";
 #include <esp_now.h>
 #include <esp_wifi.h>
 #include <esp_timer.h>
+#include "WifiScanCoordinator.h"
 
 #define DEBUG_SERIAL 0
 #if DEBUG_SERIAL
@@ -100,6 +101,7 @@ const unsigned long ESPDelay = 100;  // 100ms across 2 sensors = 50ms interval =
 // Webserver pieces
 AsyncWebServer server(80);
 AsyncEventSource events("/events");
+WifiScanCoordinator wifiScan;
 
 // Three available sensor zones in Van Level app.
 // sensor 2 is front cone, sensor 3 is rear cone
@@ -727,28 +729,7 @@ void setup() {
 
   server.on("/scanWifi", WebRequestMethod::HTTP_GET, [](AsyncWebServerRequest * request) {
     REQUIRE_AUTH(request);
-    int count = WiFi.scanComplete();
-    if (count == WIFI_SCAN_FAILED) {
-      WiFi.scanNetworks(true);
-      request -> send(202, "application/json", "{\"scanning\":true}");
-      return;
-    }
-    if (count == WIFI_SCAN_RUNNING) {
-      request -> send(202, "application/json", "{\"scanning\":true}");
-      return;
-    }
-    JSONVar list = JSON.parse("[]");
-    for (int index = 0; index < count; ++index) {
-      JSONVar network;
-      network["rssi"] = WiFi.RSSI(index);
-      network["ssid"] = WiFi.SSID(index);
-      network["bssid"] = WiFi.BSSIDstr(index);
-      network["channel"] = WiFi.channel(index);
-      network["secure"] = (int)WiFi.encryptionType(index);
-      list[index] = network;
-    }
-    WiFi.scanDelete();
-    request -> send(200, "application/json", JSON.stringify(list));
+    wifiScan.handleRequest(request);
   });
 
   server.on("/connectBtnFunction", WebRequestMethod::HTTP_POST, [](AsyncWebServerRequest * request) {
@@ -946,6 +927,10 @@ void setup() {
   WiFi.setAutoReconnect(true);
   applyWifiSettings();
 
+  if (!wifiScan.begin()) {
+    Serial.println("Failed to initialize Wi-Fi scan coordinator: Halting");
+    while (1) delay(1000);
+  }
   server.begin(); // start the webserver for the Access Point and Station
   
   // start the OTA service using our admin credentials
@@ -958,11 +943,14 @@ void setup() {
 void loop() {
   ElegantOTA.loop();
   
-  if (wifiApplyPending) {
+  wifiScan.lock();
+  wifiScan.update(hasValidSavedWifiCredentials());
+  if (wifiApplyPending && !wifiScan.busy()) {
     wifiApplyPending = false;
     applyWifiSettings();
   }
-  retryWifiStaConnection();
+  if (!wifiScan.busy()) retryWifiStaConnection();
+  wifiScan.unlock();
   
   if (bootStart != 0) {
     // received a reboot request from the setup page
